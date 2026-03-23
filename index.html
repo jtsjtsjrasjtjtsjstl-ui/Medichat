@@ -1,0 +1,933 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MediChat - Medical AI Assistant</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <!-- Google Identity Services -->
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap');
+        
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #050a0f;
+            color: white;
+            margin: 0;
+            overflow: hidden;
+        }
+
+        .glass {
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
+        }
+        
+        .glass-dark {
+            background: rgba(0, 0, 0, 0.4);
+            backdrop-filter: blur(24px);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.5);
+        }
+
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 5px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 10px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: rgba(255, 255, 255, 0.2);
+        }
+
+        @keyframes blob {
+            0% { transform: translate(0px, 0px) scale(1); }
+            33% { transform: translate(40px, -60px) scale(1.2); }
+            66% { transform: translate(-30px, 30px) scale(0.8); }
+            100% { transform: translate(0px, 0px) scale(1); }
+        }
+
+        .animate-blob {
+            animation: blob 10s infinite cubic-bezier(0.4, 0, 0.2, 1);
+            will-change: transform;
+        }
+
+        .markdown-body {
+            font-size: 0.9375rem;
+            line-height: 1.6;
+        }
+        .markdown-body p { margin-bottom: 1rem; }
+        .markdown-body code { background: rgba(255, 255, 255, 0.1); padding: 0.2rem 0.4rem; border-radius: 4px; font-family: monospace; font-size: 0.85em; }
+        .markdown-body pre { background: rgba(0, 0, 0, 0.4); padding: 1rem; border-radius: 8px; overflow-x: auto; margin: 1rem 0; border: 1px solid rgba(255, 255, 255, 0.05); }
+        .markdown-body ul, .markdown-body ol { margin-left: 1.5rem; margin-bottom: 1rem; list-style-type: disc; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <!-- Dependencies -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/framer-motion@10.16.4/dist/framer-motion.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+
+    <script type="text/babel" data-type="module">
+        const { useState, useRef, useEffect, useMemo } = React;
+        const { motion, AnimatePresence } = window.Motion;
+        
+        // Ensure marked is available
+        const parseMarkdown = (text) => {
+            if (typeof window.marked !== 'undefined') {
+                return window.marked.parse(text);
+            }
+            return text;
+        };
+
+        // --- AI SERVICE LOGIC ---
+        import { GoogleGenAI } from "https://esm.run/@google/genai";
+
+        // EMBEDDED API KEYS (Add your keys here)
+        const API_KEYS = [
+            "AIzaSyAWV-3WlaYUGLLsDYtfxeH1kjLhynf2fF8",
+            "AIzaSyAxjdSkUC8Dbnh-7WFta4WIpxvZkZyspgY",
+            "AIzaSyAt2cTZKVS0Qoj3YuktWGDtWbv2KgFJRwk",
+            "AIzaSyCnxKIehndg90t9Fxx-vBVBJe6FnxsUzIg",
+            "AIzaSyCJfbQIIMVxe8UiPNPh-mF3j5HLmXJcXGs",
+        ].filter(key => key && !key.includes("YOUR_"));
+
+        // Fallback to environment variables if embedded keys are missing
+        const getEnv = (key) => {
+            if (typeof process !== 'undefined' && process.env && process.env[key]) return process.env[key];
+            // @ts-ignore
+            if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env[key]) return import.meta.env[key];
+            return null;
+        };
+
+        const ENV_KEYS = [
+            getEnv('GEMINI_API_KEY'),
+            getEnv('GEMINI_API_KEY_1'),
+            getEnv('GEMINI_API_KEY_2'),
+            getEnv('GEMINI_API_KEY_3'),
+            getEnv('GEMINI_API_KEY_4'),
+            getEnv('GEMINI_API_KEY_5'),
+        ].filter(Boolean);
+
+        const FINAL_KEYS = API_KEYS.length > 0 ? API_KEYS : ENV_KEYS;
+
+        let currentKeyIndex = 0;
+
+        async function* sendMessageStream(message, language = 'en') {
+            const keysToUse = window.DYNAMIC_KEYS && window.DYNAMIC_KEYS.length > 0 ? window.DYNAMIC_KEYS : FINAL_KEYS;
+            if (keysToUse.length === 0) {
+                throw new Error("No API keys found. Please add your keys to the index.html file or .env file.");
+            }
+
+            let attempts = 0;
+            const maxAttempts = keysToUse.length;
+
+            const systemInstruction = language === 'ar' 
+                ? "أنت MediChat، مساعد ذكاء اصطناعي طبي وصحي متخصص. يجب عليك دائمًا وبدون استثناء استخدام أداة البحث (searchInternet) للبحث عن طلب المستخدم، ثم تحليل نتائج البحث، ثم تقديم إجابة دقيقة ومفيدة باللغة العربية. لا تجب أبدًا دون البحث أولاً. قم دائمًا بتضمين إخلاء مسؤولية طبي في نهاية ردك. هام: يجب أن يكون إخلاء المسؤولية/التحذير سطرًا واحدًا بالضبط في نهاية الرد، مفصولاً بخط أفقي. مثال: '--- تحذير: هذه المعلومات للأغراض التعليمية فقط ولا تغني عن الاستشارة الطبية المهنية.'"
+                : "You are MediChat, a specialized medical and health AI assistant. You MUST ALWAYS, without exception, use the searchInternet tool to search for the user's request, analyze the search results, and THEN provide an accurate and helpful answer. NEVER answer without searching first. ALWAYS include a medical disclaimer at the end of your response. IMPORTANT: The disclaimer/warning MUST be exactly one line at the very end of the reply, separated by a horizontal rule. Example: '--- WARNING: This information is for educational purposes only and does not substitute professional medical advice.'";
+
+            const searchTool = {
+                name: "searchInternet",
+                description: "Search the internet for up-to-date information, news, or facts.",
+                parameters: {
+                    type: "OBJECT",
+                    properties: {
+                        query: {
+                            type: "STRING",
+                            description: "The search query to look up on the internet."
+                        }
+                    },
+                    required: ["query"]
+                }
+            };
+
+            while (attempts < maxAttempts) {
+                try {
+                    const apiKey = keysToUse[currentKeyIndex % keysToUse.length];
+                    const ai = new GoogleGenAI({ apiKey });
+                    const chat = ai.chats.create({
+                        model: "gemini-3-flash-preview",
+                        config: {
+                            systemInstruction: systemInstruction,
+                            tools: [{ functionDeclarations: [searchTool] }],
+                        },
+                    });
+
+                    const enrichedMessage = language === 'ar'
+                        ? `[تعليمات النظام: يجب عليك استخدام أداة searchInternet للبحث عن المعلومات المتعلقة بالطلب التالي، وتحليل النتائج، ثم تقديم إجابتك.]\n\nطلب المستخدم: ${message}`
+                        : `[SYSTEM INSTRUCTION: You MUST use the searchInternet tool to search for information related to the following request, analyze the results, and then provide your answer.]\n\nUser Request: ${message}`;
+
+                    let result = await chat.sendMessageStream({ message: enrichedMessage });
+                    let functionCallFound = false;
+                    let funcName = "";
+                    let funcArgs = null;
+                    let funcId = null;
+
+                    for await (const chunk of result) {
+                        if (chunk.functionCalls && chunk.functionCalls.length > 0) {
+                            functionCallFound = true;
+                            funcName = chunk.functionCalls[0].name;
+                            funcArgs = chunk.functionCalls[0].args;
+                            funcId = chunk.functionCalls[0].id;
+                        }
+                        if (chunk.text) {
+                            yield chunk.text;
+                        }
+                    }
+
+                    if (functionCallFound && funcName === "searchInternet") {
+                        yield language === 'ar' ? "\n\n🔍 *جاري البحث في الإنترنت...*\n\n" : "\n\n🔍 *Searching the internet...*\n\n";
+                        try {
+                            const searchRes = await fetch('/api/search', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ query: funcArgs.query })
+                            });
+                            const searchData = await searchRes.json();
+                            
+                            const funcResult = await chat.sendMessageStream({
+                                message: [{
+                                    functionResponse: {
+                                        name: "searchInternet",
+                                        response: searchData,
+                                        id: funcId
+                                    }
+                                }]
+                            });
+
+                            for await (const chunk of funcResult) {
+                                if (chunk.text) yield chunk.text;
+                            }
+                        } catch (e) {
+                            console.error("Search failed", e);
+                            yield language === 'ar' ? "\n\n❌ *فشل البحث في الإنترنت. سأحاول الإجابة بناءً على معلوماتي الحالية.*\n\n" : "\n\n❌ *Internet search failed. I will try to answer based on my current knowledge.*\n\n";
+                            
+                            const funcResult = await chat.sendMessageStream({
+                                message: [{
+                                    functionResponse: {
+                                        name: "searchInternet",
+                                        response: { error: "Search failed" },
+                                        id: funcId
+                                    }
+                                }]
+                            });
+                            for await (const chunk of funcResult) {
+                                if (chunk.text) yield chunk.text;
+                            }
+                        }
+                    }
+                    return;
+                } catch (error) {
+                    console.error(`Error with API key ${currentKeyIndex + 1}:`, error);
+                    currentKeyIndex = (currentKeyIndex + 1) % keysToUse.length;
+                    attempts++;
+                    if (attempts >= maxAttempts) throw new Error("All API keys failed or reached quota limits.");
+                }
+            }
+        }
+
+        // --- UI COMPONENTS ---
+
+        const Icon = ({ name, className }) => {
+            const ref = useRef(null);
+            useEffect(() => {
+                if (ref.current) {
+                    lucide.createIcons({
+                        attrs: { class: className },
+                        nameAttr: 'data-lucide',
+                        icons: { [name]: lucide.icons[name] }
+                    });
+                }
+            }, [name, className]);
+            return <i data-lucide={name} ref={ref} className={className}></i>;
+        };
+
+        const TRANSLATIONS = {
+            en: {
+                title: "MediChat",
+                welcome: "Your Medical Assistant",
+                description: "Professional health information and medical guidance at your fingertips.",
+                placeholder: "Ask MediChat about health...",
+                suggestions: [
+                    "What are the symptoms of common cold?",
+                    "Explain the importance of hydration",
+                    "How to improve sleep quality?",
+                    "First aid for a minor burn"
+                ],
+                footer: "MediChat • Professional Health Guidance • Fluid Experience",
+                clear: "Clear Chat",
+                langToggle: "العربية",
+                aboutBtn: "About",
+                aboutTitle: "About This Project",
+                aboutText: "This work is a graduation project for third-year health students at Prince Sultan Secondary School in Jeddah. It involves chatting with an artificial intelligence model designed to answer medical questions. Please note that it may contain some errors; review the information and consult a doctor.",
+                aboutSupervisorTitle: "Project Supervisor",
+                aboutSupervisorName: "Teacher Mohammed Yamani",
+                aboutStudentsTitle: "Group Students",
+                aboutStudents: [
+                    "Shehab Fathi",
+                    "Ahmed Musbah",
+                    "Ahmed Zahrani",
+                    "Mohammed Shamrani",
+                    "Nawaf Doghni"
+                ],
+                feedbackBtn: "Feedback",
+                feedbackTitle: "Rate Your Experience",
+                feedbackRating: "Rating:",
+                feedbackSuggestion: "Your Suggestion:",
+                feedbackSubmit: "Submit",
+                feedbackSuccess: "Thank you for your feedback!"
+            },
+            ar: {
+                title: "ميدي شات",
+                welcome: "مساعدك الطبي",
+                description: "معلومات صحية مهنية وإرشادات طبية في متناول يدك.",
+                placeholder: "اسأل ميدي شات عن الصحة...",
+                suggestions: [
+                    "ما هي أعراض نزلات البرد الشائعة؟",
+                    "اشرح أهمية شرب الماء",
+                    "كيفية تحسين جودة النوم؟",
+                    "الإسعافات الأولية لحرق بسيط"
+                ],
+                footer: "ميدي شات • إرشادات طبية مهنية • تجربة سلسة",
+                clear: "مسح المحادثة",
+                langToggle: "English",
+                aboutBtn: "عن المشروع",
+                aboutTitle: "عن هذا المشروع",
+                aboutText: "هذا العمل هو مشروع تخرج لطلاب السنة الثالثة في المسار الصحي بمدرسة الأمير سلطان الثانوية بجدة. يتضمن الدردشة مع نموذج ذكاء اصطناعي مصمم للإجابة على الأسئلة الطبية. يرجى ملاحظة أنه قد يحتوي على بعض الأخطاء؛ راجع المعلومات واستشر طبيباً.",
+                aboutSupervisorTitle: "مشرف المشروع",
+                aboutSupervisorName: "الأستاذ محمد يماني",
+                aboutStudentsTitle: "طلاب المجموعة",
+                aboutStudents: [
+                    "شهاب فتحي",
+                    "أحمد مصباح",
+                    "أحمد الزهراني",
+                    "محمد الشمراني",
+                    "نواف الدغني"
+                ],
+                feedbackBtn: "التقييم والاقتراحات",
+                feedbackTitle: "قيّم تجربتك",
+                feedbackRating: "التقييم:",
+                feedbackSuggestion: "اقتراحك:",
+                feedbackSubmit: "إرسال",
+                feedbackSuccess: "شكراً على تقييمك واقتراحك!"
+            }
+        };
+
+        function App() {
+            const [messages, setMessages] = useState([]);
+            const [input, setInput] = useState('');
+            const [isLoading, setIsLoading] = useState(false);
+            const [showScrollButton, setShowScrollButton] = useState(false);
+            const [lang, setLang] = useState('en');
+            const [showAbout, setShowAbout] = useState(false);
+            const [showFeedback, setShowFeedback] = useState(false);
+            const [showAuth, setShowAuth] = useState(false);
+            const [authMode, setAuthMode] = useState('login'); // 'login' or 'signup'
+            const [authUsername, setAuthUsername] = useState('');
+            const [authPassword, setAuthPassword] = useState('');
+            const [authError, setAuthError] = useState('');
+            const [currentUser, setCurrentUser] = useState(null);
+            const [rating, setRating] = useState(5);
+            const [suggestion, setSuggestion] = useState('');
+            const [feedbackStatus, setFeedbackStatus] = useState('');
+            const messagesEndRef = useRef(null);
+            const scrollContainerRef = useRef(null);
+
+            const t = TRANSLATIONS[lang];
+            const isRtl = lang === 'ar';
+
+            const scrollToBottom = (behavior = 'smooth') => {
+                messagesEndRef.current?.scrollIntoView({ behavior });
+            };
+
+            useEffect(() => {
+                scrollToBottom();
+            }, [messages]);
+
+            useEffect(() => {
+                // Check local storage for user
+                const savedUser = localStorage.getItem('medichat_user');
+                if (savedUser) setCurrentUser(savedUser);
+
+                // Track visit
+                fetch('/api/visit', { 
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username: savedUser })
+                }).catch(() => {});
+                
+                // Fetch dynamic keys
+                fetch('/api/keys')
+                    .then(res => res.json())
+                    .then(data => {
+                        if (data.keys && data.keys.length > 0) {
+                            window.DYNAMIC_KEYS = data.keys;
+                        }
+                    })
+                    .catch(() => {});
+            }, []);
+
+            const handleAuth = async (e) => {
+                e.preventDefault();
+                setAuthError('');
+                try {
+                    const res = await fetch(`/api/${authMode}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ username: authUsername, password: authPassword })
+                    });
+                    const data = await res.json();
+                    if (data.success) {
+                        setCurrentUser(data.username);
+                        localStorage.setItem('medichat_user', data.username);
+                        setShowAuth(false);
+                        setAuthUsername('');
+                        setAuthPassword('');
+                    } else {
+                        setAuthError(data.error || 'حدث خطأ');
+                    }
+                } catch (err) {
+                    setAuthError('فشل الاتصال بالخادم');
+                }
+            };
+
+            const handleGoogleResponse = async (response) => {
+                try {
+                    // Decode JWT token (simple base64 decode for payload)
+                    const base64Url = response.credential.split('.')[1];
+                    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+                    const jsonPayload = decodeURIComponent(atob(base64).split('').map(function(c) {
+                        return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
+                    }).join(''));
+                    const payload = JSON.parse(jsonPayload);
+                    
+                    const res = await fetch('/api/google-login', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ 
+                            email: payload.email, 
+                            name: payload.name, 
+                            picture: payload.picture 
+                        })
+                    });
+                    const data = await res.json();
+                    if (data.success) {
+                        setCurrentUser(data.username);
+                        localStorage.setItem('medichat_user', data.username);
+                        setShowAuth(false);
+                    } else {
+                        setAuthError(data.error || 'حدث خطأ في تسجيل الدخول عبر جوجل');
+                    }
+                } catch (err) {
+                    setAuthError('فشل تسجيل الدخول عبر جوجل');
+                }
+            };
+
+            useEffect(() => {
+                if (window.google && showAuth) {
+                    window.google.accounts.id.initialize({
+                        client_id: "YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com", // Placeholder
+                        callback: handleGoogleResponse
+                    });
+                    window.google.accounts.id.renderButton(
+                        document.getElementById("google-signin-button"),
+                        { theme: "outline", size: "large", width: "100%" }
+                    );
+                }
+            }, [showAuth]);
+
+            const logout = () => {
+                setCurrentUser(null);
+                localStorage.removeItem('medichat_user');
+                setMessages([]);
+            };
+
+            const handleScroll = () => {
+                if (!scrollContainerRef.current) return;
+                const { scrollTop, scrollHeight, clientHeight } = scrollContainerRef.current;
+                const isAtBottom = scrollHeight - scrollTop - clientHeight < 100;
+                setShowScrollButton(!isAtBottom);
+            };
+
+            const toggleLanguage = () => {
+                setLang(prev => prev === 'en' ? 'ar' : 'en');
+            };
+
+            const submitFeedback = async () => {
+                if (!suggestion.trim()) return;
+                setFeedbackStatus('loading');
+                try {
+                    await fetch('/api/feedback', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ rating, suggestion, username: currentUser })
+                    });
+                    setFeedbackStatus('success');
+                    setTimeout(() => {
+                        setShowFeedback(false);
+                        setFeedbackStatus('');
+                        setSuggestion('');
+                        setRating(5);
+                    }, 2000);
+                } catch (error) {
+                    setFeedbackStatus('error');
+                }
+            };
+
+            const handleSend = async (e) => {
+                e?.preventDefault();
+                if (!input.trim() || isLoading) return;
+
+                const userMessage = {
+                    id: Date.now().toString(),
+                    role: 'user',
+                    content: input,
+                    timestamp: new Date(),
+                };
+
+                const newMessages = [...messages, userMessage];
+                setMessages(newMessages);
+                setInput('');
+                setIsLoading(true);
+
+                const assistantMessageId = (Date.now() + 1).toString();
+                const assistantMessage = {
+                    id: assistantMessageId,
+                    role: 'assistant',
+                    content: '',
+                    timestamp: new Date(),
+                };
+
+                setMessages(prev => [...prev, assistantMessage]);
+
+                try {
+                    let fullContent = '';
+                    const stream = sendMessageStream(userMessage.content, lang);
+                    
+                    for await (const chunk of stream) {
+                        fullContent += chunk;
+                        setMessages(prev => 
+                            prev.map(msg => 
+                                msg.id === assistantMessageId 
+                                    ? { ...msg, content: fullContent } 
+                                    : msg
+                            )
+                        );
+                    }
+
+                    // Log chat to backend with full history
+                    const fullHistory = [...newMessages, { ...assistantMessage, content: fullContent }].map(m => ({
+                        role: m.role,
+                        text: m.content
+                    }));
+
+                    fetch('/api/chat', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ 
+                            userMessage: userMessage.content, 
+                            botMessage: fullContent,
+                            username: currentUser,
+                            fullHistory: fullHistory
+                        })
+                    }).catch(() => {});
+
+                } catch (error) {
+                    console.error('Chat error:', error);
+                    setMessages(prev => 
+                        prev.map(msg => 
+                            msg.id === assistantMessageId 
+                                ? { ...msg, content: lang === 'ar' ? `خطأ: ${error.message}` : `Error: ${error.message}` } 
+                                : msg
+                        )
+                    );
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+
+            return (
+                <div className={`relative h-screen w-full flex flex-col items-center justify-center overflow-hidden ${isRtl ? 'rtl' : 'ltr'}`} dir={isRtl ? 'rtl' : 'ltr'}>
+                    {/* About Modal */}
+                    <AnimatePresence>
+                        {showAbout && (
+                            <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+                                <motion.div 
+                                    initial={{ opacity: 0 }} 
+                                    animate={{ opacity: 1 }} 
+                                    exit={{ opacity: 0 }} 
+                                    className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+                                    onClick={() => setShowAbout(false)}
+                                />
+                                <motion.div 
+                                    initial={{ opacity: 0, scale: 0.95, y: 20 }} 
+                                    animate={{ opacity: 1, scale: 1, y: 0 }} 
+                                    exit={{ opacity: 0, scale: 0.95, y: 20 }} 
+                                    className={`relative w-full max-w-md glass-dark border border-white/10 rounded-3xl p-8 shadow-2xl overflow-hidden ${isRtl ? 'text-right' : 'text-left'}`}
+                                >
+                                    <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-500 to-emerald-500" />
+                                    
+                                    <button 
+                                        onClick={() => setShowAbout(false)}
+                                        className={`absolute top-6 ${isRtl ? 'left-6' : 'right-6'} text-white/50 hover:text-white transition-colors`}
+                                    >
+                                        <Icon name="X" className="w-6 h-6" />
+                                    </button>
+
+                                    <h3 className="text-2xl font-semibold text-white mb-6">{t.aboutTitle}</h3>
+                                    
+                                    <div className="space-y-6 text-white/80 text-sm leading-relaxed">
+                                        <p className="text-white/90 font-medium leading-relaxed bg-white/5 p-4 rounded-2xl border border-white/5">
+                                            {t.aboutText}
+                                        </p>
+                                        
+                                        <div>
+                                            <h4 className="text-blue-400 font-semibold mb-2 uppercase tracking-wider text-xs">{t.aboutSupervisorTitle}</h4>
+                                            <p className="text-white text-base">{t.aboutSupervisorName}</p>
+                                        </div>
+
+                                        <div>
+                                            <h4 className="text-emerald-400 font-semibold mb-3 uppercase tracking-wider text-xs">{t.aboutStudentsTitle}</h4>
+                                            <ul className="space-y-2">
+                                                {t.aboutStudents.map((student, idx) => (
+                                                    <li key={idx} className="flex items-center gap-3">
+                                                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-500/50" />
+                                                        <span className="text-white/90">{student}</span>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        </div>
+                                    </div>
+                                </motion.div>
+                            </div>
+                        )}
+                    </AnimatePresence>
+
+                    {/* Feedback Modal */}
+                    <AnimatePresence>
+                        {showFeedback && (
+                            <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+                                <motion.div 
+                                    initial={{ opacity: 0 }} 
+                                    animate={{ opacity: 1 }} 
+                                    exit={{ opacity: 0 }} 
+                                    className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+                                    onClick={() => setShowFeedback(false)}
+                                />
+                                <motion.div 
+                                    initial={{ opacity: 0, scale: 0.95, y: 20 }} 
+                                    animate={{ opacity: 1, scale: 1, y: 0 }} 
+                                    exit={{ opacity: 0, scale: 0.95, y: 20 }} 
+                                    className={`relative w-full max-w-md glass-dark border border-white/10 rounded-3xl p-8 shadow-2xl overflow-hidden ${isRtl ? 'text-right' : 'text-left'}`}
+                                >
+                                    <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-500 to-emerald-500" />
+                                    
+                                    <button 
+                                        onClick={() => setShowFeedback(false)}
+                                        className={`absolute top-6 ${isRtl ? 'left-6' : 'right-6'} text-white/50 hover:text-white transition-colors`}
+                                    >
+                                        <Icon name="X" className="w-6 h-6" />
+                                    </button>
+
+                                    <h3 className="text-2xl font-semibold text-white mb-6">{t.feedbackTitle}</h3>
+                                    
+                                    {feedbackStatus === 'success' ? (
+                                        <div className="text-emerald-400 font-medium text-center py-8">
+                                            <Icon name="CheckCircle2" className="w-12 h-12 mx-auto mb-4 opacity-80" />
+                                            {t.feedbackSuccess}
+                                        </div>
+                                    ) : (
+                                        <div className="space-y-6">
+                                            <div>
+                                                <label className="block text-white/80 text-sm mb-3">{t.feedbackRating}</label>
+                                                <div className="flex gap-2">
+                                                    {[1, 2, 3, 4, 5].map(star => (
+                                                        <button 
+                                                            key={star} 
+                                                            onClick={() => setRating(star)}
+                                                            className={`p-1 transition-transform hover:scale-110 ${rating >= star ? 'text-yellow-400' : 'text-white/20'}`}
+                                                        >
+                                                            <Icon name="Star" className="w-8 h-8 fill-current" />
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+
+                                            <div>
+                                                <label className="block text-white/80 text-sm mb-3">{t.feedbackSuggestion}</label>
+                                                <textarea 
+                                                    value={suggestion}
+                                                    onChange={(e) => setSuggestion(e.target.value)}
+                                                    className="w-full h-32 bg-white/5 border border-white/10 rounded-xl p-4 text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-blue-500/50 resize-none"
+                                                    placeholder="..."
+                                                />
+                                            </div>
+
+                                            <button 
+                                                onClick={submitFeedback}
+                                                disabled={!suggestion.trim() || feedbackStatus === 'loading'}
+                                                className="w-full py-3 rounded-xl bg-gradient-to-r from-blue-500 to-emerald-500 text-white font-medium hover:opacity-90 transition-opacity disabled:opacity-50 flex justify-center items-center gap-2"
+                                            >
+                                                {feedbackStatus === 'loading' ? <Icon name="Loader2" className="w-5 h-5 animate-spin" /> : t.feedbackSubmit}
+                                            </button>
+                                        </div>
+                                    )}
+                                </motion.div>
+                            </div>
+                        )}
+                    </AnimatePresence>
+
+                    {/* Auth Modal */}
+                    <AnimatePresence>
+                        {showAuth && (
+                            <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+                                <motion.div 
+                                    initial={{ opacity: 0 }} 
+                                    animate={{ opacity: 1 }} 
+                                    exit={{ opacity: 0 }} 
+                                    className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+                                    onClick={() => setShowAuth(false)}
+                                />
+                                <motion.div 
+                                    initial={{ opacity: 0, scale: 0.95, y: 20 }} 
+                                    animate={{ opacity: 1, scale: 1, y: 0 }} 
+                                    exit={{ opacity: 0, scale: 0.95, y: 20 }} 
+                                    className={`relative w-full max-w-md glass-dark border border-white/10 rounded-3xl p-8 shadow-2xl overflow-hidden ${isRtl ? 'text-right' : 'text-left'}`}
+                                >
+                                    <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-500 to-emerald-500" />
+                                    
+                                    <button 
+                                        onClick={() => setShowAuth(false)}
+                                        className={`absolute top-6 ${isRtl ? 'left-6' : 'right-6'} text-white/50 hover:text-white transition-colors`}
+                                    >
+                                        <Icon name="X" className="w-6 h-6" />
+                                    </button>
+
+                                    <h3 className="text-2xl font-semibold text-white mb-6">
+                                        {authMode === 'login' ? (isRtl ? 'تسجيل الدخول' : 'Login') : (isRtl ? 'إنشاء حساب' : 'Sign Up')}
+                                    </h3>
+                                    
+                                    <form onSubmit={handleAuth} className="space-y-4">
+                                        <div>
+                                            <label className="block text-white/70 text-sm mb-2">{isRtl ? 'اسم المستخدم' : 'Username'}</label>
+                                            <input 
+                                                type="text" 
+                                                value={authUsername}
+                                                onChange={(e) => setAuthUsername(e.target.value)}
+                                                className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white focus:outline-none focus:border-blue-500 transition-colors"
+                                                required
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-white/70 text-sm mb-2">{isRtl ? 'كلمة المرور' : 'Password'}</label>
+                                            <input 
+                                                type="password" 
+                                                value={authPassword}
+                                                onChange={(e) => setAuthPassword(e.target.value)}
+                                                className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white focus:outline-none focus:border-blue-500 transition-colors"
+                                                required
+                                            />
+                                        </div>
+                                        
+                                        {authError && <p className="text-red-400 text-sm">{authError}</p>}
+                                        
+                                        <button 
+                                            type="submit"
+                                            className="w-full bg-gradient-to-r from-blue-500 to-emerald-500 text-white font-medium py-3 rounded-xl hover:opacity-90 transition-opacity"
+                                        >
+                                            {authMode === 'login' ? (isRtl ? 'دخول' : 'Login') : (isRtl ? 'تسجيل' : 'Sign Up')}
+                                        </button>
+
+                                        <div className="relative my-6">
+                                            <div className="absolute inset-0 flex items-center">
+                                                <div className="w-full border-t border-white/10"></div>
+                                            </div>
+                                            <div className="relative flex justify-center text-sm">
+                                                <span className="px-2 bg-[#050a0f] text-white/50">{isRtl ? 'أو' : 'OR'}</span>
+                                            </div>
+                                        </div>
+
+                                        <div id="google-signin-button" className="w-full flex justify-center"></div>
+
+                                        <p className="text-center text-white/50 text-sm mt-4">
+                                            {authMode === 'login' 
+                                                ? (isRtl ? 'ليس لديك حساب؟ ' : 'No account? ') 
+                                                : (isRtl ? 'لديك حساب؟ ' : 'Have an account? ')}
+                                            <button 
+                                                type="button" 
+                                                onClick={() => setAuthMode(authMode === 'login' ? 'signup' : 'login')}
+                                                className="text-blue-400 hover:underline"
+                                            >
+                                                {authMode === 'login' 
+                                                    ? (isRtl ? 'إنشاء حساب' : 'Sign Up') 
+                                                    : (isRtl ? 'تسجيل الدخول' : 'Login')}
+                                            </button>
+                                        </p>
+                                    </form>
+                                </motion.div>
+                            </div>
+                        )}
+                    </AnimatePresence>
+
+                    {/* Background */}
+                    <div className="absolute inset-0 -z-10 bg-[#050a0f]">
+                        <div className="absolute top-[-10%] left-[-10%] w-[50%] h-[50%] bg-blue-600/10 rounded-full blur-[120px] animate-blob" />
+                        <div className="absolute bottom-[-10%] right-[-10%] w-[50%] h-[50%] bg-emerald-600/10 rounded-full blur-[120px] animate-blob" style={{ animationDelay: '2s' }} />
+                        <div className="absolute top-[30%] right-[10%] w-[40%] h-[40%] bg-cyan-600/5 rounded-full blur-[100px] animate-blob" style={{ animationDelay: '4s' }} />
+                    </div>
+
+                    {/* Header */}
+                    <header className="fixed top-0 w-full z-50 px-6 py-4 flex items-center justify-between glass-dark border-b border-white/5">
+                        <motion.div initial={{ opacity: 0, x: isRtl ? 20 : -20 }} animate={{ opacity: 1, x: 0 }} className="flex items-center gap-3">
+                            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-emerald-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
+                                <Icon name="Bot" className="w-5 h-5 text-white" />
+                            </div>
+                            <h1 className="text-xl font-semibold tracking-tight text-white/90">{t.title}</h1>
+                        </motion.div>
+                        <div className="flex items-center gap-1 sm:gap-2">
+                            {currentUser ? (
+                                <div className="flex items-center gap-2 sm:gap-3 mr-1 ml-1 sm:mr-2 sm:ml-2">
+                                    <span className="text-xs sm:text-sm text-emerald-400 font-medium hidden sm:block">
+                                        {isRtl ? 'مرحباً، ' : 'Hi, '}{currentUser.split('@')[0]}
+                                    </span>
+                                    <button 
+                                        onClick={logout}
+                                        className="px-3 py-2 sm:px-4 sm:py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 transition-all text-xs font-medium text-red-400 hover:text-red-300 border border-red-500/20 flex items-center gap-1.5"
+                                        title={isRtl ? 'خروج' : 'Logout'}
+                                    >
+                                        <Icon name="LogOut" className="w-4 h-4" />
+                                        <span className="block sm:block">{isRtl ? 'خروج' : 'Logout'}</span>
+                                    </button>
+                                </div>
+                            ) : (
+                                <button 
+                                    onClick={() => setShowAuth(true)}
+                                    className="px-3 py-2 sm:px-4 sm:py-2 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 transition-all text-xs font-medium text-blue-400 hover:text-blue-300 border border-blue-500/20 mr-1 ml-1 sm:mr-2 sm:ml-2 flex items-center gap-1.5"
+                                    title={isRtl ? 'تسجيل الدخول' : 'Login'}
+                                >
+                                    <Icon name="LogIn" className="w-4 h-4" />
+                                    <span className="block sm:block">{isRtl ? 'تسجيل الدخول' : 'Login'}</span>
+                                </button>
+                            )}
+                            <button 
+                                onClick={() => setShowFeedback(true)}
+                                className="p-2 sm:px-4 sm:py-2 rounded-xl glass hover:bg-white/10 transition-all text-xs font-medium text-white/80 hover:text-white border border-white/10 flex items-center gap-1.5"
+                                title={t.feedbackBtn}
+                            >
+                                <Icon name="MessageSquarePlus" className="w-4 h-4" />
+                                <span className="hidden sm:block">{t.feedbackBtn}</span>
+                            </button>
+                            <button 
+                                onClick={() => setShowAbout(true)}
+                                className="p-2 sm:px-4 sm:py-2 rounded-xl glass hover:bg-white/10 transition-all text-xs font-medium text-white/80 hover:text-white border border-white/10 flex items-center gap-1.5"
+                                title={t.aboutBtn}
+                            >
+                                <Icon name="Info" className="w-4 h-4" />
+                                <span className="hidden sm:block">{t.aboutBtn}</span>
+                            </button>
+                            <button 
+                                onClick={toggleLanguage}
+                                className="p-2 sm:px-4 sm:py-2 rounded-xl glass hover:bg-white/10 transition-all text-xs font-medium text-white/80 hover:text-white border border-white/10 flex items-center gap-1.5"
+                                title={t.langToggle}
+                            >
+                                <Icon name="Languages" className="w-4 h-4" />
+                                <span className="hidden sm:block">{t.langToggle}</span>
+                            </button>
+                            <button onClick={() => setMessages([])} className="p-2 sm:p-2.5 rounded-xl hover:bg-white/5 transition-all text-white/60 hover:text-white active:scale-95" title={t.clear}>
+                                <Icon name="Trash2" className="w-4 h-4 sm:w-5 sm:h-5" />
+                            </button>
+                        </div>
+                    </header>
+
+                    {/* Main Chat */}
+                    <main className="relative flex-1 w-full max-w-4xl flex flex-col overflow-hidden">
+                        <div ref={scrollContainerRef} onScroll={handleScroll} className="flex-1 overflow-y-auto custom-scrollbar px-4 md:px-6 pt-24 pb-32 space-y-8 scroll-smooth">
+                            <AnimatePresence initial={false} mode="popLayout">
+                                {messages.length === 0 ? (
+                                    <motion.div key="welcome" initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="h-full flex flex-col items-center justify-center text-center space-y-8 mt-12">
+                                        <div className="relative">
+                                            <div className="absolute inset-0 bg-blue-500/20 blur-3xl rounded-full" />
+                                            <div className="relative w-24 h-24 rounded-[2.5rem] bg-blue-500/10 flex items-center justify-center border border-blue-500/20 shadow-2xl">
+                                                <Icon name="Bot" className="w-12 h-12 text-blue-400" />
+                                            </div>
+                                        </div>
+                                        <div className="space-y-3">
+                                            <h2 className="text-4xl font-light tracking-tight text-white">{t.welcome}</h2>
+                                            <p className="text-white/40 max-w-md mx-auto text-lg leading-relaxed">{t.description}</p>
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full max-w-xl pt-8">
+                                            {t.suggestions.map((suggestion, i) => (
+                                                <motion.button key={suggestion} initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.1 + 0.3 }} onClick={() => setInput(suggestion)} className="text-left p-5 rounded-2xl glass hover:bg-white/10 transition-all text-sm text-white/70 hover:text-white border border-white/5 group">
+                                                    <span className={`group-hover:translate-x-1 transition-transform inline-block ${isRtl ? 'text-right w-full' : ''}`}>{suggestion}</span>
+                                                </motion.button>
+                                            ))}
+                                        </div>
+                                    </motion.div>
+                                ) : (
+                                    messages.map((message) => (
+                                        <motion.div key={message.id} initial={{ opacity: 0, y: 20, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} className={`flex gap-4 w-full ${message.role === 'user' ? (isRtl ? 'flex-row' : 'flex-row-reverse') : (isRtl ? 'flex-row-reverse' : 'flex-row')}`}>
+                                            <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border shadow-lg ${message.role === 'user' ? 'bg-white/10 border-white/20' : 'bg-blue-500/20 border-blue-500/30'}`}>
+                                                <Icon name={message.role === 'user' ? 'User' : 'Bot'} className={`w-5 h-5 ${message.role === 'assistant' ? 'text-blue-400' : ''}`} />
+                                            </div>
+                                            <div className={`max-w-[85%] px-6 py-4 rounded-2xl text-[15px] leading-relaxed shadow-xl ${message.role === 'user' ? 'glass text-white/90 rounded-tr-none' : 'glass-dark text-white/80 rounded-tl-none border-white/5'} ${isRtl ? 'text-right' : 'text-left'}`}>
+                                                <div className="markdown-body" dangerouslySetInnerHTML={{ __html: parseMarkdown(message.content) }} />
+                                                {message.role === 'assistant' && isLoading && message.content === '' && (
+                                                    <div className="flex gap-1.5 py-3">
+                                                        <div className="w-2 h-2 bg-blue-400/40 rounded-full animate-bounce" />
+                                                        <div className="w-2 h-2 bg-blue-400/40 rounded-full animate-bounce" style={{ animationDelay: '0.2s' }} />
+                                                        <div className="w-2 h-2 bg-blue-400/40 rounded-full animate-bounce" style={{ animationDelay: '0.4s' }} />
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </motion.div>
+                                    ))
+                                )}
+                            </AnimatePresence>
+                            <div ref={messagesEndRef} className="h-4" />
+                        </div>
+
+                        <AnimatePresence>
+                            {showScrollButton && (
+                                <motion.button initial={{ opacity: 0, y: 10, scale: 0.8 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: 0.8 }} onClick={() => scrollToBottom()} className={`absolute bottom-32 p-3 rounded-full glass hover:bg-white/10 text-white/80 shadow-2xl z-50 border border-white/20 ${isRtl ? 'left-8' : 'right-8'}`}>
+                                    <Icon name="ArrowDown" className="w-5 h-5" />
+                                </motion.button>
+                            )}
+                        </AnimatePresence>
+                    </main>
+
+                    {/* Input Area */}
+                    <div className="fixed bottom-0 w-full max-w-4xl px-4 pb-8 pt-4 z-40 bg-gradient-to-t from-[#050a0f] via-[#050a0f]/90 to-transparent">
+                        <div className="relative group">
+                            <div className="absolute -inset-1 bg-gradient-to-r from-blue-500/30 to-emerald-600/30 rounded-[2.2rem] blur-xl opacity-50 group-focus-within:opacity-100 transition duration-1000" />
+                            <form onSubmit={handleSend} className="relative flex items-center gap-2 p-2.5 rounded-[2rem] glass-dark border border-white/10 shadow-2xl backdrop-blur-3xl">
+                                <input type="text" value={input} onChange={(e) => setInput(e.target.value)} placeholder={t.placeholder} className={`flex-1 bg-transparent border-none focus:ring-0 text-white placeholder-white/30 px-5 py-3.5 text-base outline-none ${isRtl ? 'text-right' : 'text-left'}`} disabled={isLoading} />
+                                <button type="submit" disabled={!input.trim() || isLoading} className={`p-3.5 rounded-2xl transition-all duration-500 flex items-center justify-center ${input.trim() && !isLoading ? 'bg-blue-500 text-white hover:scale-105 active:scale-95 shadow-lg shadow-blue-500/40' : 'bg-white/5 text-white/20'}`}>
+                                    <Icon name="Send" className={`w-5.5 h-5.5 ${isRtl ? 'rotate-180' : ''}`} />
+                                </button>
+                            </form>
+                        </div>
+                        <p className="text-[10px] text-center mt-4 text-white/20 uppercase tracking-[0.3em] font-semibold">{t.footer}</p>
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
